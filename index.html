@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>The House of Shadows Mystery</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #0f172a; color: #f1f5f9; }
+        .card { background-color: #1e293b; border-radius: 12px; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.2); }
+        .action-button { transition: transform 0.1s, background-color 0.1s; }
+        .action-button:hover { transform: translateY(-1px); }
+        .action-button:active { transform: translateY(0); }
+        .room-button { background-color: #334155; }
+        .room-button:hover { background-color: #475569; }
+        .dead { text-decoration: line-through; color: #ef4444; font-style: italic; }
+        .killer-alert { animation: pulse-red 1s infinite; }
+        @keyframes pulse-red {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.7; }
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8 min-h-screen flex items-start justify-center">
+
+    <div id="game-container" class="w-full max-w-4xl space-y-6">
+        <header class="text-center">
+            <h1 class="text-4xl font-extrabold text-red-400">THE HOUSE OF SHADOWS</h1>
+            <p class="text-slate-400 mt-2 text-lg">A Single-File Murder Mystery Game (vs. NPCs)</p>
+            <div id="auth-status" class="text-sm mt-1 text-slate-500">Initializing...</div>
+        </header>
+
+        <!-- Game Info and Actions -->
+        <div id="game-status-card" class="card p-6">
+            <div id="message-box" class="text-center mb-4 min-h-[40px] flex items-center justify-center text-lg font-semibold text-amber-300">
+                Welcome, Detective. Generate a new game to begin.
+            </div>
+
+            <div id="game-data" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="space-y-2">
+                    <h2 class="text-xl font-bold text-slate-300">Round Info</h2>
+                    <p>Phase: <span id="game-phase" class="font-mono text-cyan-400">SETUP</span></p>
+                    <p>Remaining Guests: <span id="remaining-count" class="font-mono text-cyan-400">0</span></p>
+                    <p>Your Location: <span id="player-location" class="font-mono text-cyan-400">Outside</span></p>
+                </div>
+
+                <div class="space-y-2 md:col-span-2">
+                    <h2 class="text-xl font-bold text-slate-300">Game Actions</h2>
+                    <div id="action-buttons" class="flex flex-wrap gap-3">
+                        <button id="new-game-btn" onclick="createNewGame()" class="action-button bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded-lg">
+                            Start New Game
+                        </button>
+                        <!-- Other buttons dynamically added here -->
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Room/Character Display -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <!-- Map/Room Section -->
+            <div class="lg:col-span-2 card p-6 space-y-4">
+                <h2 class="text-2xl font-bold text-slate-300">The House Map</h2>
+                <div id="room-grid" class="grid grid-cols-3 gap-3">
+                    <!-- Room buttons will be injected here -->
+                </div>
+                <p id="map-message" class="text-slate-400 text-sm italic mt-2">Click a nearby room to move there. Moving takes time, be careful.</p>
+            </div>
+
+            <!-- Character List -->
+            <div class="lg:col-span-1 card p-6 space-y-4">
+                <h2 class="text-2xl font-bold text-slate-300">Guests</h2>
+                <ul id="character-list" class="space-y-2">
+                    <!-- Characters will be listed here -->
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal for Accusation/Game Over -->
+    <div id="modal" class="fixed inset-0 bg-black bg-opacity-70 hidden items-center justify-center p-4 z-50">
+        <div class="card p-8 w-full max-w-md space-y-6 text-center">
+            <h3 id="modal-title" class="text-3xl font-bold text-red-400">Game Over!</h3>
+            <p id="modal-content" class="text-lg text-slate-300"></p>
+            <div id="modal-actions" class="flex justify-center gap-4">
+                <button id="modal-close-btn" onclick="hideModal()" class="action-button bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-6 rounded-lg">
+                    Close
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firebase Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, runTransaction, getDoc, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- GLOBAL SETUP ---
+        setLogLevel('debug');
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let app;
+        let db;
+        let auth;
+        let currentUserId = null;
+        let isAuthReady = false;
+
+        // Make functions globally accessible (for onclick handlers)
+        window.initializeAppAndAuth = initializeAppAndAuth;
+        window.createNewGame = createNewGame;
+        window.movePlayer = movePlayer;
+        window.accuseSuspect = accuseSuspect;
+        window.investigate = investigate;
+        window.hideModal = hideModal;
+
+        // Global State (for game logic)
+        let gameState = {
+            id: null,
+            killerId: null,
+            phase: 'SETUP', // SETUP, DEDUCTION, ESCAPE, WIN, LOSE
+            playerLocation: 'Hallway',
+            killerLocation: null,
+            characters: [],
+            rooms: [],
+            message: "Welcome, Detective. Generate a new game to begin.",
+            remainingGuests: 0,
+        };
+
+        const initialRooms = [
+            { id: 'Hallway', name: 'Hallway', adj: ['Kitchen', 'Study', 'Bedroom'], isExit: false },
+            { id: 'Kitchen', name: 'Kitchen', adj: ['Hallway', 'Conservatory'], isExit: false },
+            { id: 'Study', name: 'Study', adj: ['Hallway', 'Bedroom'], isExit: false },
+            { id: 'Bedroom', name: 'Bedroom', adj: ['Hallway', 'Study'], isExit: false },
+            { id: 'Conservatory', name: 'Conservatory', adj: ['Kitchen', 'Car'], isExit: false },
+            { id: 'Car', name: 'Car (Escape)', adj: ['Conservatory'], isExit: true } // The escape point
+        ];
+
+        const characterNames = ['Professor Plum', 'Miss Scarlet', 'Colonel Mustard', 'Mrs. Peacock', 'Dr. Green', 'The Butler'];
+
+        // --- FIREBASE INITIALIZATION & AUTH ---
+
+        async function initializeAppAndAuth() {
+            if (!firebaseConfig) {
+                console.error("Firebase config is missing.");
+                document.getElementById('auth-status').textContent = 'Error: Firebase Config Missing.';
+                return;
+            }
+
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                const statusElement = document.getElementById('auth-status');
+                statusElement.textContent = 'Authenticating...';
+
+                await new Promise(resolve => {
+                    onAuthStateChanged(auth, async (user) => {
+                        if (user) {
+                            currentUserId = user.uid;
+                        } else {
+                            if (initialAuthToken) {
+                                await signInWithCustomToken(auth, initialAuthToken);
+                                currentUserId = auth.currentUser.uid;
+                            } else {
+                                await signInAnonymously(auth);
+                                currentUserId = auth.currentUser.uid;
+                            }
+                        }
+                        statusElement.textContent = `User ID: ${currentUserId.substring(0, 8)}... (Ready)`;
+                        isAuthReady = true;
+                        resolve();
+                    });
+                });
+
+                // Start listening for game state after auth is ready
+                if (isAuthReady) {
+                    subscribeToGameState();
+                }
+
+            } catch (error) {
+                console.error("Firebase initialization or authentication failed:", error);
+                document.getElementById('auth-status').textContent = `Auth Failed: ${error.code}`;
+            }
+        }
+
+        // --- GAME STATE SUBSCRIPTION ---
+
+        function getGameDocRef() {
+            // Using a fixed game ID for simplicity, tied to the user's ID to keep games separate
+            const gameId = currentUserId; 
+            return doc(db, "artifacts", appId, "public", "data", "murder_mystery_games", gameId);
+        }
+
+        function subscribeToGameState() {
+            if (!isAuthReady || !currentUserId) return;
+
+            const gameRef = getGameDocRef();
+
+            onSnapshot(gameRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    gameState = docSnap.data();
+                    renderGame();
+                } else {
+                    // Game does not exist, stay in SETUP phase.
+                    gameState.phase = 'SETUP';
+                    gameState.message = "Generate a new game to begin.";
+                    renderGame();
+                }
+            }, (error) => {
+                console.error("Error subscribing to game state:", error);
+            });
+        }
+
+        // --- GAME LOGIC FUNCTIONS ---
+
+        function shuffle(array) {
+            for (let i = array.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+            return array;
+        }
+
+        function getCharacterById(id) {
+            return gameState.characters.find(c => c.id === id);
+        }
+
+        function createNewGame() {
+            if (!isAuthReady) {
+                displayMessage("Authentication not ready. Please wait.", 'text-red-400');
+                return;
+            }
+
+            const shuffledNames = shuffle([...characterNames]);
+            const guests = shuffledNames.map((name, index) => ({
+                id: crypto.randomUUID(),
+                name: name,
+                isPlayer: index === 0, // First one is the player
+                isAlive: true,
+            }));
+
+            // Assign Killer (must be an NPC)
+            const npcs = guests.filter(c => !c.isPlayer);
+            const killer = npcs[Math.floor(Math.random() * npcs.length)];
+
+            // Initial locations
+            const nonExitRooms = initialRooms.filter(r => !r.isExit);
+            const playerRoom = 'Hallway'; // Start player in a fixed safe spot
+            const killerRoom = nonExitRooms[Math.floor(Math.random() * nonExitRooms.length)].id;
+
+            const newGameState = {
+                id: currentUserId, // Use UserID as Game ID
+                killerId: killer.id,
+                phase: 'DEDUCTION',
+                playerLocation: playerRoom,
+                killerLocation: killerRoom,
+                characters: guests,
+                rooms: initialRooms,
+                message: "A storm is brewing. Someone is dead! Time to investigate.",
+                remainingGuests: guests.length,
+            };
+
+            saveGameState(newGameState);
+        }
+
+        async function saveGameState(state) {
+            if (!isAuthReady) return;
+            try {
+                const gameRef = getGameDocRef();
+                await setDoc(gameRef, state);
+                displayMessage("Game saved successfully.", 'text-green-400');
+            } catch (error) {
+                console.error("Error saving game state:", error);
+                displayMessage("Error saving game state.", 'text-red-400');
+            }
+        }
+
+        async function updateGameState(updateFn) {
+            if (!isAuthReady || gameState.phase === 'SETUP' || gameState.phase === 'WIN' || gameState.phase === 'LOSE') return;
+
+            const gameRef = getGameDocRef();
+
+            try {
+                await runTransaction(db, async (transaction) => {
+                    const docSnap = await transaction.get(gameRef);
+                    if (!docSnap.exists()) {
+                        throw "Game document does not exist!";
+                    }
+
+                    let currentState = docSnap.data();
+                    let updatedState = updateFn(currentState);
+
+                    transaction.set(gameRef, updatedState);
+                });
+            } catch (error) {
+                console.error("Transaction failed: ", error);
+                displayMessage(`Action failed: ${error.message || error}`, 'text-red-400');
+            }
+        }
+
+        function getRandomElement(arr) {
+            return arr[Math.floor(Math.random() * arr.length)];
+        }
+
+        // --- DEDUCTION PHASE ACTIONS ---
+
+        function findAdjacentRooms(roomId) {
+            const room = gameState.rooms.find(r => r.id === roomId);
+            return room ? room.adj : [];
+        }
+
+        function movePlayer(targetRoomId) {
+            if (gameState.phase !== 'DEDUCTION') {
+                displayMessage("You can only move during the Deduction Phase.", 'text-red-400');
+                return;
+            }
+            if (!findAdjacentRooms(gameState.playerLocation).includes(targetRoomId)) {
+                displayMessage("You cannot move to that room. It's too far.", 'text-red-400');
+                return;
+            }
+
+            updateGameState((state) => {
+                state.playerLocation = targetRoomId;
+                state.message = `You moved to the ${targetRoomId}. What's your next move?`;
+                return state;
+            });
+        }
+
+        function investigate() {
+            if (gameState.phase !== 'DEDUCTION') {
+                displayMessage("It's too late for that! Your current phase is " + gameState.phase, 'text-red-400');
+                return;
+            }
+
+            updateGameState((state) => {
+                let killerMoved = false;
+                const killer = getCharacterById(state.killerId);
+
+                // 1. Killer Movement (Random, but favors moving away from the player's last known room if not the current room)
+                const killerCurrentRoom = state.rooms.find(r => r.id === state.killerLocation);
+                if (killerCurrentRoom) {
+                    const adjRooms = killerCurrentRoom.adj.filter(id => id !== 'Car'); // Killer doesn't go to car in deduction
+                    if (adjRooms.length > 0) {
+                        state.killerLocation = getRandomElement(adjRooms);
+                        killerMoved = true;
+                    }
+                }
+
+                // 2. Kill Logic
+                const livingNpcs = state.characters.filter(c => c.isAlive && !c.isPlayer && c.id !== state.killerId);
+
+                if (livingNpcs.length > 0) {
+                    const victim = getRandomElement(livingNpcs);
+                    
+                    // Mark victim as dead
+                    victim.isAlive = false;
+                    state.remainingGuests--;
+
+                    let newMessage = `You took too long investigating. The lights flicker... Another life is gone: ${victim.name} is now dead!`;
+                    
+                    // Check for Endgame Switch
+                    if (state.remainingGuests === 2) { // Player + Killer
+                        state.phase = 'ESCAPE';
+                        state.message = "IT'S THE KILLER! Run to the Car (Escape)!";
+                        state.killerLocation = state.playerLocation; // Killer finds the player
+                    } else {
+                        state.message = newMessage + (killerMoved ? " The killer has also moved to a new location." : "");
+                    }
+                } else {
+                    // Should not happen unless remainingGuests is already 2
+                    state.message = "You feel the tension rise, but no one else dies... yet.";
+                }
+
+                return state;
+            });
+        }
+
+        function accuseSuspect(suspectId) {
+            if (gameState.phase !== 'DEDUCTION') {
+                displayMessage("It's too late for accusations. Your current phase is " + gameState.phase, 'text-red-400');
+                return;
+            }
+
+            const suspect = getCharacterById(suspectId);
+
+            updateGameState((state) => {
+                if (suspectId === state.killerId) {
+                    state.phase = 'WIN';
+                    state.message = `VICTORY! You correctly identified ${suspect.name} as the killer! The nightmare is over.`;
+                } else {
+                    state.phase = 'LOSE';
+                    state.message = `FATAL MISTAKE! You accused ${suspect.name}, but they were innocent! The real killer, ${getCharacterById(state.killerId).name}, kills you in cold blood.`;
+                }
+                return state;
+            });
+            showModal(gameState.phase);
+        }
+
+        // --- ESCAPE PHASE ACTIONS ---
+
+        function runEscapeLogic(targetRoomId) {
+            if (gameState.phase !== 'ESCAPE') return;
+
+            updateGameState((state) => {
+                // 1. Player Movement
+                state.playerLocation = targetRoomId;
+
+                // 2. Win Check
+                if (state.playerLocation === 'Car') {
+                    state.phase = 'WIN';
+                    state.message = "SUCCESS! You reached the Car and drove away just as the killer reached the driveway. YOU WIN!";
+                    return state;
+                }
+
+                // 3. Killer Movement (Chasing)
+                const playerIndex = state.rooms.findIndex(r => r.id === state.playerLocation);
+                const killerIndex = state.rooms.findIndex(r => r.id === state.killerLocation);
+
+                // Simple chase: Killer moves one step closer to player's room index
+                let newKillerLocationId = state.killerLocation;
+
+                if (playerIndex !== -1 && killerIndex !== -1) {
+                    const adjacentRooms = findAdjacentRooms(state.killerLocation);
+                    const roomsToPlayer = adjacentRooms.filter(id => {
+                        const roomIdx = state.rooms.findIndex(r => r.id === id);
+                        return Math.abs(roomIdx - playerIndex) < Math.abs(killerIndex - playerIndex);
+                    });
+                    
+                    if (roomsToPlayer.length > 0) {
+                        newKillerLocationId = getRandomElement(roomsToPlayer);
+                    } else if (adjacentRooms.length > 0) {
+                         // If cannot get closer, move randomly among adjacent rooms
+                        newKillerLocationId = getRandomElement(adjacentRooms);
+                    }
+                }
+
+                state.killerLocation = newKillerLocationId;
+                state.message = `You run for your life! The killer is in the ${state.killerLocation}!`;
+
+                // 4. Lose Check (Killer catches player)
+                if (state.killerLocation === state.playerLocation) {
+                    state.phase = 'LOSE';
+                    state.message = `CAUGHT! The killer, ${getCharacterById(state.killerId).name}, ambushed you in the ${state.playerLocation}! YOU LOSE!`;
+                }
+
+                return state;
+            }).then(() => {
+                if (gameState.phase === 'WIN' || gameState.phase === 'LOSE') {
+                    showModal(gameState.phase);
+                }
+            });
+        }
+
+        // --- UI RENDERING & HELPERS ---
+
+        function displayMessage(text, colorClass = 'text-amber-300') {
+            const msgBox = document.getElementById('message-box');
+            msgBox.textContent = text;
+            msgBox.className = 'text-center mb-4 min-h-[40px] flex items-center justify-center text-lg font-semibold ' + colorClass;
+        }
+
+        function showModal(phase) {
+            const titleElement = document.getElementById('modal-title');
+            const contentElement = document.getElementById('modal-content');
+
+            if (phase === 'WIN') {
+                titleElement.textContent = 'VICTORY!';
+                titleElement.className = 'text-3xl font-bold text-green-400';
+            } else if (phase === 'LOSE') {
+                titleElement.textContent = 'GAME OVER!';
+                titleElement.className = 'text-3xl font-bold text-red-400';
+            } else { // Accusation Result
+                 titleElement.textContent = 'Accusation Made!';
+                 titleElement.className = 'text-3xl font-bold text-amber-300';
+            }
+            contentElement.textContent = gameState.message;
+            document.getElementById('modal-actions').innerHTML = `
+                <button onclick="hideModal()" class="action-button bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-6 rounded-lg">
+                    Continue/Close
+                </button>
+                <button onclick="createNewGame(); hideModal();" class="action-button bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-6 rounded-lg">
+                    New Game
+                </button>
+            `;
+            document.getElementById('modal').classList.remove('hidden');
+            document.getElementById('modal').classList.add('flex');
+        }
+
+        function hideModal() {
+            document.getElementById('modal').classList.add('hidden');
+            document.getElementById('modal').classList.remove('flex');
+        }
+
+        function renderGame() {
+            // Update Info Panel
+            document.getElementById('game-phase').textContent = gameState.phase;
+            document.getElementById('remaining-count').textContent = gameState.remainingGuests;
+            document.getElementById('player-location').textContent = gameState.playerLocation;
+            displayMessage(gameState.message);
+
+            const actionsDiv = document.getElementById('action-buttons');
+            actionsDiv.innerHTML = '';
+            const newGameBtn = document.createElement('button');
+            newGameBtn.id = 'new-game-btn';
+            newGameBtn.onclick = createNewGame;
+            newGameBtn.className = 'action-button bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded-lg';
+            newGameBtn.textContent = 'Start New Game';
+            actionsDiv.appendChild(newGameBtn);
+
+
+            // 1. Render Characters
+            const charList = document.getElementById('character-list');
+            charList.innerHTML = '';
+            gameState.characters.forEach(char => {
+                const li = document.createElement('li');
+                li.className = 'flex items-center justify-between p-2 card';
+                let statusIcon = '💀';
+                let classes = 'text-slate-200';
+                let button = '';
+
+                if (char.isAlive) {
+                    statusIcon = '👤';
+                    classes = 'text-green-400';
+                    if (char.isPlayer) {
+                        statusIcon = '🕵️‍♂️';
+                        classes = 'text-yellow-400';
+                    } else if (gameState.phase === 'DEDUCTION') {
+                        // Accuse button for living NPCs
+                        button = `
+                            <button onclick="accuseSuspect('${char.id}')"
+                                class="action-button bg-red-500 hover:bg-red-600 text-white text-xs py-1 px-2 rounded-full font-bold">
+                                ACCUSE
+                            </button>`;
+                    }
+                } else {
+                    classes = 'dead';
+                }
+
+                const nameDisplay = `<span class="${classes}">${statusIcon} ${char.name} ${char.isPlayer ? '(You)' : ''}</span>`;
+                li.innerHTML = nameDisplay + button;
+                charList.appendChild(li);
+            });
+
+            // 2. Render Rooms and Map Actions
+            const roomGrid = document.getElementById('room-grid');
+            roomGrid.innerHTML = '';
+            const playerRoom = gameState.rooms.find(r => r.id === gameState.playerLocation);
+            const adjacentRoomIds = playerRoom ? playerRoom.adj : [];
+            const isEscapePhase = gameState.phase === 'ESCAPE';
+
+            gameState.rooms.forEach(room => {
+                const isAdjacent = adjacentRoomIds.includes(room.id);
+                const isCurrent = room.id === gameState.playerLocation;
+                const isKillerPresent = room.id === gameState.killerLocation && isEscapePhase;
+
+                let classes = `action-button room-button text-center p-4 rounded-xl font-bold transition-all duration-300`;
+                let content = room.name;
+                let onclick = '';
+
+                if (isCurrent) {
+                    classes += ' bg-yellow-600 ring-2 ring-yellow-300';
+                    content += ' (HERE)';
+                    onclick = ''; // Cannot move to current room
+                } else if (isAdjacent && gameState.phase !== 'WIN' && gameState.phase !== 'LOSE') {
+                    classes += ' hover:bg-green-600';
+                    if (isEscapePhase) {
+                        onclick = `runEscapeLogic('${room.id}')`;
+                    } else {
+                        onclick = `movePlayer('${room.id}')`;
+                    }
+                } else {
+                    classes += ' opacity-50 cursor-not-allowed';
+                    onclick = '';
+                }
+
+                if (isKillerPresent) {
+                    classes += ' killer-alert bg-red-700 text-white';
+                    content = '🚨 KILLER HERE! 🚨';
+                }
+
+                const button = document.createElement('button');
+                button.className = classes;
+                button.innerHTML = content;
+                button.onclick = new Function(onclick);
+                roomGrid.appendChild(button);
+            });
+
+            // Add Deduction/Escape phase action buttons
+            if (gameState.phase === 'DEDUCTION') {
+                const investigateBtn = document.createElement('button');
+                investigateBtn.onclick = investigate;
+                investigateBtn.className = 'action-button bg-orange-600 hover:bg-orange-700 text-white font-bold py-2 px-4 rounded-lg';
+                investigateBtn.textContent = 'Investigate (Skip Time)';
+                actionsDiv.appendChild(investigateBtn);
+
+                document.getElementById('map-message').textContent = "Click a nearby room to move there. Click 'Investigate' to spend time, but beware—the killer might strike again!";
+
+            } else if (gameState.phase === 'ESCAPE') {
+                document.getElementById('map-message').textContent = "RUN! Click the adjacent room that leads to the Car (Escape) before the killer catches you!";
+            } else { // WIN/LOSE
+                document.getElementById('map-message').textContent = "Game finished. Start a New Game to play again.";
+            }
+
+        }
+
+        // --- START APP ---
+        window.onload = initializeAppAndAuth;
+
+    </script>
+</body>
+</html>
